@@ -1181,6 +1181,17 @@ enum Cmd {
             requires = "identity_write"
         )]
         secret_name: String,
+        /// With --create, the read-only CI reader only: how long the new service account
+        /// stays valid, in whole days from 1d to 3650d (default 90d). Its expiry is still
+        /// recorded, and a --grant-receipt's evidence window is the same lifetime.
+        #[arg(
+            long,
+            value_name = "DAYS",
+            requires = "create",
+            value_parser = opv::app::access_create::validity_days,
+            conflicts_with_all = ["target", "agent", "rotate"]
+        )]
+        expires_in: Option<i64>,
         /// Save a new public immutable reader issuance receipt with --create, or read
         /// an independently approved receipt with --verify-reader (#304).
         #[arg(long, value_name = "FILE", conflicts_with_all = ["target", "rotate"])]
@@ -5703,6 +5714,7 @@ fn run_other(
             github: Some(repo),
             github_env,
             secret_name,
+            expires_in,
             ..
         } if create || rotate => {
             opv::app::setup_runtime::Console::require_terminal(if rotate {
@@ -5735,13 +5747,14 @@ fn run_other(
                     out,
                 )
             } else {
-                opv::app::access_create::run_with_receipt(
+                opv::app::access_create::run_with_validity(
                     &loaded?,
                     &req,
                     r,
                     &mut opv::app::setup_runtime::Console,
                     out,
                     grant_receipt.as_deref(),
+                    expires_in.unwrap_or(opv::app::access_create::VALIDITY_DAYS),
                 )
             }
         }

@@ -8,6 +8,7 @@
         "agent",
         "confirm",
         "create",
+        "expires-in",
         "github",
         "github-env",
         "grant-receipt",

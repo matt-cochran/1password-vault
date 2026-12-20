@@ -51,7 +51,8 @@ its receipt, qualifies the new CI reader, then revokes the old account in 1Passw
 
 Before creating anything, OPV checks that the requested vault set equals the access
 contract and every grant is read-only. Its fixed native create request explicitly
-names UUID/read_items pairs, omits create-vault permission, and requests 90 days.
+names UUID/read_items pairs, omits create-vault permission, and requests 90 days, or the
+whole number of days given with `--expires-in` (1d to 3650d, the CI reader only).
 The token remains in zeroizing memory and is used for a token-only native `whoami`
 call before GitHub delivery. The returned `user_type` must be `SERVICE_ACCOUNT`, and
 native account UUID must equal the committed environment account UUID. A fresh
@@ -96,7 +97,7 @@ The account/user UUID and exact current readable UUID vault set must match. Nati
 refusal, malformed/partial output, missing/extra/duplicate vault, human authentication,
 wrong identity, wrong account, unknown receipt schema/revision/fields, wrong contract,
 write/share/unknown permissions, create capability, future/expired evidence or evidence
-validity over 90 days fails closed. A provider error never implies denied permissions
+validity over 3650 days fails closed. A provider error never implies denied permissions
 or proof of a safe identity.
 
 ## Stable metadata contract
@@ -141,7 +142,8 @@ Verification reasons: `untrusted_or_tampered_receipt`, `receipt_invalid`,
 `receipt_stale_or_future`, `native_identity_unverified`, `native_identity_mismatch`,
 `native_access_incomplete`, `native_vault_set_mismatch`.
 
-`not_after` limits issuance evidence to 90 days. It is not independently observed
+`not_after` limits issuance evidence to the lifetime asked of 1Password at creation:
+90 days by default, or the `--expires-in` days (at most 3650). It is not independently observed
 native credential expiry. Fresh authenticated metadata proves the token can currently
 read the listed vaults, not how much credential lifetime remains. Token rotation for
 the same immutable user and permissions does not renew this receipt. Secret delivery

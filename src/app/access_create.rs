@@ -13,7 +13,8 @@
 //! 2. One confirmation, showing the account name, every grant, the repository, the GitHub
 //!    environment and the secret name. A missing GitHub environment is created after it
 //!    (an environment is configuration, not a secret).
-//! 3. `op service-account create <name> --vault <id>:<perms>… --expires-in 90d --raw`, in
+//! 3. `op service-account create <name> --vault <id>:<perms>… --expires-in <N>d --raw`
+//!    (90 days, or the CI reader's `--expires-in`, at most 3650 days), in
 //!    the account the vaults were checked in, through the runner's create effect: a refusal
 //!    is diagnosed from op's reply, and an unknown outcome is checked with `opv access`,
 //!    never re-run (X5). Its stdout (the token, shown once by 1Password) is held only in a
@@ -64,9 +65,28 @@ pub struct GitHub {
 /// The default secret name: the variable `op` reads a service-account token from.
 pub const SECRET: &str = "OP_SERVICE_ACCOUNT_TOKEN";
 
-/// The lifetime requested from 1Password (`--expires-in 90d`), recorded value-free beside
-/// the contract when the token is stored (#296).
-const VALIDITY_DAYS: i64 = 90;
+/// The lifetime requested from 1Password by default (`--expires-in 90d`), recorded
+/// value-free beside the contract when the token is stored (#296).
+pub const VALIDITY_DAYS: i64 = 90;
+
+/// The longest lifetime `--expires-in` accepts for a CI reader: ten years, the same bound
+/// as a receipt's evidence window ([`super::reader_grants::MAX_LIFETIME`]).
+pub const MAX_VALIDITY_DAYS: i64 = 3650;
+
+/// `--expires-in <N>d`: a whole number of days from 1 to [`MAX_VALIDITY_DAYS`]. There is
+/// deliberately no "never": every CI reader keeps a recorded, bounded expiry (#296).
+pub fn validity_days(s: &str) -> Result<i64, String> {
+    let n: i64 = s
+        .strip_suffix('d')
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && n.len() <= 4)
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| "a whole number of days such as 90d or 3650d".to_string())?;
+    if (1..=MAX_VALIDITY_DAYS).contains(&n) {
+        Ok(n)
+    } else {
+        Err(format!("between 1d and {MAX_VALIDITY_DAYS}d"))
+    }
+}
 
 fn valid_repo(s: &str) -> bool {
     let mut parts = s.split('/');
@@ -261,15 +281,27 @@ pub fn run(
     run_with_receipt(fleet, req, r, ui, out, None)
 }
 
-/// Opt-in immutable reader issuance evidence; never authenticates existing identities by name.
-pub fn run_with_receipt(
+/// [`run_with_receipt`] with the CI reader's lifetime (`--expires-in`, in days). A lifetime
+/// other than [`VALIDITY_DAYS`] is for the read-only CI reader only, never a deploy identity.
+#[allow(clippy::too_many_arguments)] // Mirrors the CLI boundary.
+pub fn run_with_validity(
     fleet: &crate::domain::Fleet,
     req: &Request<'_>,
     r: &dyn CommandRunner,
     ui: &mut dyn Interaction,
     out: &mut dyn Write,
     receipt_path: Option<&std::path::Path>,
+    days: i64,
 ) -> Result<(), Error> {
+    if !(1..=MAX_VALIDITY_DAYS).contains(&days) {
+        return Err(usage("--expires-in", "between 1d and 3650d"));
+    }
+    if days != VALIDITY_DAYS && req.target.is_some() {
+        return Err(usage(
+            "--expires-in",
+            "only for the read-only CI reader (no --target)",
+        ));
+    }
     let to = Destination::GitHub(&req.github);
     run_to(
         fleet,
@@ -281,7 +313,20 @@ pub fn run_with_receipt(
         ui,
         out,
         receipt_path,
+        days,
     )
+}
+
+/// Opt-in immutable reader issuance evidence; never authenticates existing identities by name.
+pub fn run_with_receipt(
+    fleet: &crate::domain::Fleet,
+    req: &Request<'_>,
+    r: &dyn CommandRunner,
+    ui: &mut dyn Interaction,
+    out: &mut dyn Write,
+    receipt_path: Option<&std::path::Path>,
+) -> Result<(), Error> {
+    run_with_validity(fleet, req, r, ui, out, receipt_path, VALIDITY_DAYS)
 }
 
 /// Create the environment's read-only agent identity and keep its token on this machine
@@ -294,7 +339,18 @@ pub fn run_agent(
     out: &mut dyn Write,
 ) -> Result<(), Error> {
     let to = Destination::Machine(&req.machine);
-    run_to(fleet, req.env, None, req.project, &to, r, ui, out, None)
+    run_to(
+        fleet,
+        req.env,
+        None,
+        req.project,
+        &to,
+        r,
+        ui,
+        out,
+        None,
+        VALIDITY_DAYS,
+    )
 }
 
 /// What the machine destination found before the question (§7.2's refusals all come first).
@@ -416,6 +472,7 @@ fn run_to(
     ui: &mut dyn Interaction,
     out: &mut dyn Write,
     receipt_path: Option<&std::path::Path>,
+    days: i64,
 ) -> Result<(), Error> {
     let contract = receipt_path
         .map(|_| super::reader_grants::contract(fleet, env))
@@ -515,7 +572,7 @@ fn run_to(
         (_, None) => format!("the read-only CI reader of {env}"),
     };
     ui.show(&format!(
-        "Create 1Password service account {:?} ({who}), valid 90 days, with:",
+        "Create 1Password service account {:?} ({who}), valid {days} days, with:",
         id.service_account
     ))?;
     for g in &id.grants {
@@ -597,7 +654,7 @@ fn run_to(
         };
         args.extend(["--vault".into(), format!("{}:{perm}", g.vault_id)]);
     }
-    args.extend(["--expires-in".into(), "90d".into(), "--raw".into()]);
+    args.extend(["--expires-in".into(), format!("{days}d"), "--raw".into()]);
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     let check = check_command(env, target);
     let ctx = DiagnoseContext {
@@ -646,7 +703,8 @@ fn run_to(
     // A token-scoped native call binds the closed create request to the actual immutable
     // account/user IDs. Never parse identity out of a token or match a mutable name.
     let issued = if let Some(contract) = contract {
-        match super::reader_grants::issued(&contract, &token, r) {
+        // The receipt's evidence window is the lifetime asked of 1Password, never longer.
+        match super::reader_grants::issued_for(&contract, &token, r, days.unsigned_abs() * 86_400) {
             Ok(receipt) => Some(receipt),
             Err(error) => {
                 ui.show("The new identity could not be verified; no receipt or GitHub secret was saved. Remove the new account in 1Password before trying again.")?;
@@ -689,7 +747,7 @@ fn run_to(
             Some(t) => crate::domain::credential::ci_identity_expires_path(env, t),
             None => crate::domain::credential::ci_reader_expires_path(env),
         };
-        super::target_credentials::record_minted_expiry(path, &key, Some(VALIDITY_DAYS))?;
+        super::target_credentials::record_minted_expiry(path, &key, Some(days))?;
     }
     writeln!(
         out,

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`opv access <env> --create --expires-in <N>d` sets the CI reader's lifetime.** A whole number of days from `1d` to `3650d` (default `90d`), for the read-only CI reader only: with `--target`, `--agent` or `--rotate` it is `usage`. It is passed to `op service-account create --expires-in`, shown in the one confirmation ("valid N days"), recorded as the reader's expiry in `secrets.bindings.toml` (#296), and, with `--grant-receipt`, becomes the receipt's evidence window (`not_after`). There is no "never": every reader keeps a bounded, recorded expiry. This lets a pinned reader, which cannot use `--rotate`, be issued once for years instead of being reissued every 90 days.
+
+### Changed
+
+- **`--verify-reader` accepts receipts with an evidence window up to 3650 days** (before: at most 90 days). Only `opv access --create --expires-in` issues such a receipt; the independently pinned digest still authenticates its bytes, so an edited receipt is still refused.
+
 ## [0.22.3] - 2026-11-23
 
 ### Fixed

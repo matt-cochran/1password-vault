@@ -75,12 +75,39 @@ fn expired_receipt_is_rejected() {
 #[test]
 fn validity_wider_than_closed_issuance_is_rejected() {
     let mut r = receipt();
-    r.not_after += 1;
+    r.not_after = r.issued_at + MAX_LIFETIME + 1;
     let b = bytes(&r);
     assert_eq!(
         validate(&r.contract, &b, &digest(&b), r.issued_at).unwrap_err(),
         "receipt_stale_or_future"
     );
+}
+fn long_receipt(days: u64) -> Receipt {
+    let c = contract(&fleet(), "test").unwrap();
+    let r = FakeRunner::new(vec![
+        native("SERVICE_ACCOUNT", USER, ACCOUNT),
+        Output::success(format!(r#"[{{"id":"{VAULT}"}}]"#)),
+    ]);
+    issued_for(&c, &SecretValue::new(TOKEN.into()), &r, days * DAY).unwrap()
+}
+#[test]
+fn a_long_lived_reader_receipt_carries_its_own_lifetime_and_verifies_for_it() {
+    let r = long_receipt(3650);
+    assert_eq!(r.not_after - r.issued_at, MAX_LIFETIME);
+    let b = bytes(&r);
+    assert!(validate(&r.contract, &b, &digest(&b), r.issued_at + 400 * DAY).is_ok());
+    assert_eq!(
+        validate(&r.contract, &b, &digest(&b), r.not_after).unwrap_err(),
+        "receipt_stale_or_future"
+    );
+}
+#[test]
+fn issuance_refuses_a_lifetime_other_than_whole_days_up_to_ten_years() {
+    let c = contract(&fleet(), "test").unwrap();
+    for lifetime in [0, DAY + 1, MAX_LIFETIME + DAY] {
+        let r = FakeRunner::new(vec![]);
+        assert!(issued_for(&c, &SecretValue::new(TOKEN.into()), &r, lifetime).is_err());
+    }
 }
 #[test]
 fn unsupported_revisions_fail_closed() {
