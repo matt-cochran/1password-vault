@@ -783,6 +783,8 @@ opv target credentials staging --target web --rotate
 
 CI credentials expire. When `opv access … --create` or `--rotate` and `opv target credentials … --create` or `--rotate` make one, they record its expiry date (90 days) in [`secrets.bindings.toml`](configuration.md#where-the-ids-live-secretsbindingstoml), never a value (#296). A project whose configuration lives in 1Password records none, and nothing below is reported for it.
 
+The CI reader can be made to last longer: `opv access <env> --create --github <owner/repo> [--github-env <env>] --expires-in <N>d` asks 1Password for `N` days, from `1d` to `3650d` (default `90d`), and records that date instead. It is for the read-only CI reader only (not with `--target`, `--agent` or `--rotate`), and there is no "never": the reader always has a recorded expiry. With `--grant-receipt`, the receipt's evidence window is the same lifetime, so a pinned reader can be issued once for years ([reader grants](reader-grants.md)).
+
 - `opv ready` reports a credential that expires within 14 days as `credential_expiring` and one past its date as `credential_expired`. Both are advisory: they never change the exit code or block `--gate`.
 - `opv doctor --env <env>` prints one line per recorded credential; an expiring one is a warning, an expired one a failing check.
 - `opv status <env>` prints one `credential` line per recorded credential, for example `prod: credential ci reader: expiring in 5 days; next: opv access prod --rotate --github <owner/repo>`.

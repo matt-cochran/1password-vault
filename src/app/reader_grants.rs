@@ -15,7 +15,13 @@ use crate::runner::{Call, CommandRunner, Outcome};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const LIFETIME: u64 = 90 * 24 * 60 * 60;
+const DAY: u64 = 24 * 60 * 60;
+/// The default evidence window: the default 90-day service account (`--expires-in 90d`).
+const LIFETIME: u64 = 90 * DAY;
+/// The longest evidence window a receipt may carry: a CI reader created with
+/// `opv access <env> --create --expires-in 3650d`. Each receipt is bounded by its own
+/// issuance lifetime, which can never exceed the service account's.
+pub const MAX_LIFETIME: u64 = 3650 * DAY;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -152,6 +158,20 @@ fn issuance_vaults(r: &dyn CommandRunner, token: &SecretValue) -> Option<BTreeSe
 }
 
 pub fn issued(c: &Contract, token: &SecretValue, r: &dyn CommandRunner) -> Result<Receipt, Error> {
+    issued_for(c, token, r, LIFETIME)
+}
+
+/// [`issued`] for a service account created with a lifetime other than the default: the
+/// receipt's evidence window is the requested `--expires-in`, at most [`MAX_LIFETIME`].
+pub fn issued_for(
+    c: &Contract,
+    token: &SecretValue,
+    r: &dyn CommandRunner,
+    lifetime: u64,
+) -> Result<Receipt, Error> {
+    if lifetime == 0 || lifetime > MAX_LIFETIME || !lifetime.is_multiple_of(DAY) {
+        return Err(refusal(&c.environment, "receipt_lifetime_out_of_range"));
+    }
     let native = identity(r, token)
         .ok_or_else(|| refusal(&c.environment, "native_service_identity_unverified"))?;
     if native.account_uuid != c.account_id {
@@ -172,7 +192,7 @@ pub fn issued(c: &Contract, token: &SecretValue, r: &dyn CommandRunner) -> Resul
         contract: c.clone(),
         contract_sha256: contract_digest(c),
         issued_at,
-        not_after: issued_at + LIFETIME,
+        not_after: issued_at + lifetime,
     })
 }
 
@@ -243,7 +263,7 @@ fn validate(
     if receipt.issued_at > at
         || receipt.not_after <= at
         || receipt.not_after <= receipt.issued_at
-        || receipt.not_after - receipt.issued_at > LIFETIME
+        || receipt.not_after - receipt.issued_at > MAX_LIFETIME
     {
         return Err("receipt_stale_or_future");
     }

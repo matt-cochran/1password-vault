@@ -631,6 +631,131 @@ fn a_deploy_identity_cannot_create_a_read_only_grant_receipt() {
     assert!(result.is_err() && !w.ran("op", &["service-account", "create"]));
 }
 
+/// The receipt fleet of the tests above: one 26-character vault in a known account.
+fn receipt_fleet() -> (crate::domain::Fleet, World) {
+    let mut fleet = fleet();
+    let environment = fleet.environments.get_mut("staging").unwrap();
+    environment.account = Some("AFAKEOP0000000000000000001".into());
+    environment
+        .boundaries
+        .get_mut("web")
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .vault_id = "cccccccccccccccccccccccccc".into();
+    let w = World::new();
+    w.op.vaults
+        .borrow_mut()
+        .push(("cccccccccccccccccccccccccc".into(), "fixture".into()));
+    w.op.vault_users
+        .borrow_mut()
+        .insert("cccccccccccccccccccccccccc".into(), json!([]));
+    (fleet, w)
+}
+
+#[test]
+fn expires_in_accepts_whole_days_from_one_to_ten_years_and_nothing_else() {
+    assert_eq!(validity_days("90d"), Ok(90));
+    assert_eq!(validity_days("1d"), Ok(1));
+    assert_eq!(validity_days("3650d"), Ok(3650));
+    for bad in [
+        "", "d", "0d", "3651d", "90", "90D", "never", "-1d", "1.5d", "2w", " 90d", "00090d",
+    ] {
+        assert!(validity_days(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_long_lived_ci_reader_asks_1password_for_exactly_that_lifetime_and_says_so() {
+    let (fleet, w) = receipt_fleet();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reader.json");
+    let req = Request {
+        env: "staging",
+        target: None,
+        project: "shop",
+        github: gh(Some("staging-deploy")),
+    };
+    let mut ui = Answer(true, RefCell::new(Vec::new()));
+    run_with_validity(
+        &fleet,
+        &req,
+        &w,
+        &mut ui,
+        &mut Vec::new(),
+        Some(&path),
+        3650,
+    )
+    .unwrap();
+    let calls = w.calls.borrow();
+    let create = calls
+        .iter()
+        .find(|(p, a, _)| p == "op" && a.starts_with(&["service-account".into(), "create".into()]))
+        .unwrap();
+    assert!(create.1.windows(2).any(|a| a == ["--expires-in", "3650d"]));
+    assert!(!create.1.iter().any(|a| a == "90d"));
+    assert!(
+        ui.1.borrow()
+            .iter()
+            .any(|line| line.contains("valid 3650 days")),
+        "{:?}",
+        ui.1.borrow()
+    );
+    // The receipt's evidence window is the lifetime asked for, and it still verifies.
+    let receipt: super::super::reader_grants::Receipt =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(receipt.not_after - receipt.issued_at, 3650 * 24 * 60 * 60);
+}
+
+#[test]
+fn the_default_lifetime_is_still_90_days() {
+    let (fleet, w) = receipt_fleet();
+    let req = Request {
+        env: "staging",
+        target: None,
+        project: "shop",
+        github: gh(Some("staging-deploy")),
+    };
+    run_with_receipt(
+        &fleet,
+        &req,
+        &w,
+        &mut Answer(true, RefCell::new(Vec::new())),
+        &mut Vec::new(),
+        None,
+    )
+    .unwrap();
+    assert!(service_account_args(&w).contains("--expires-in 90d"));
+}
+
+#[test]
+fn a_deploy_identity_or_an_out_of_range_lifetime_is_refused_before_any_create() {
+    let (fleet, w) = receipt_fleet();
+    for (target, days) in [(Some("fleet"), 3650), (None, 0), (None, 3651)] {
+        let req = Request {
+            env: "staging",
+            target,
+            project: "shop",
+            github: gh(None),
+        };
+        let result = run_with_validity(
+            &fleet,
+            &req,
+            &w,
+            &mut Answer(true, RefCell::new(Vec::new())),
+            &mut Vec::new(),
+            None,
+            days,
+        );
+        assert_eq!(
+            code_of(&result.unwrap_err()),
+            Some("usage"),
+            "{target:?} {days}"
+        );
+    }
+    assert!(!w.ran("op", &["service-account", "create"]));
+}
+
 // --- `opv access <env> --create --agent` (#338, design agent-identity.md §4.3, §7.2) -------
 
 use crate::adapters::credential_store::{
